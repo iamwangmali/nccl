@@ -460,6 +460,115 @@ ncclResult_t ncclTopoCheckP2p(struct ncclComm* comm, struct ncclTopoSystem* syst
   return ncclSuccess;
 }
 
+// Same lookup as ncclTopoCheckP2p: path->type from rank1's GPU to rank2's GPU.
+static ncclResult_t ncclTopoGpuPathType(struct ncclComm* comm, int rank1, int rank2, int* pathType) {
+  int g1 = -1, g2 = -1;
+  if (comm == NULL || comm->topo == NULL || pathType == NULL)
+    return ncclInvalidUsage;
+  if (ncclTopoRankToIndex(comm->topo, rank1, &g1, /*showWarn=*/false) != ncclSuccess)
+    return ncclInvalidUsage;
+  if (ncclTopoRankToIndex(comm->topo, rank2, &g2, /*showWarn=*/false) != ncclSuccess)
+    return ncclInvalidUsage;
+
+  struct ncclTopoNode* gpu1 = comm->topo->nodes[GPU].nodes + g1;
+  if (gpu1->paths[GPU] == NULL)
+    return ncclInvalidUsage;
+  *pathType = gpu1->paths[GPU][g2].type;
+
+  return ncclSuccess;
+}
+
+// Same PCIe switch only when path->type is PATH_PIX. PATH_NVL and PATH_NVB disable this grouping
+// so NVLink systems keep the original schedule.
+// Switches and the GPUs on each switch are ordered by rank, so every rank builds the same groups.
+ncclResult_t ncclTopoBuildSwitchGroups(struct ncclComm* comm, bool* diagOrder, int* nSwitches, int* gpusPerSwitch, int** switchOf, int** localOf, int** members) {
+  ncclResult_t ret = ncclSuccess;
+  int nRanks = 0;
+  int nGroups = 0;
+  int groupWidth = 0;
+  int pathType = PATH_DIS;
+  int* group = NULL;
+  int* groupSize = NULL;
+  int* nextLocal = NULL;
+  bool usable = true;
+
+  *diagOrder = false;
+  *nSwitches = 0;
+  *gpusPerSwitch = 0;
+  *switchOf = NULL;
+  *localOf = NULL;
+  *members = NULL;
+
+  if (comm == NULL || comm->topo == NULL || comm->nRanks < 2)
+    return ncclSuccess;
+
+  nRanks = comm->nRanks;
+
+  NCCLCHECKGOTO(ncclCalloc(&group, nRanks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&groupSize, nRanks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&nextLocal, nRanks), ret, fail);
+  for (int r = 0; r < nRanks; r++) group[r] = -1;
+
+  for (int r = 0; r < nRanks && usable; r++) {
+    if (group[r] >= 0) continue;
+    group[r] = nGroups;
+    for (int peer = r + 1; peer < nRanks; peer++) {
+      if (group[peer] >= 0) continue;
+      if (ncclTopoGpuPathType(comm, r, peer, &pathType) != ncclSuccess) {
+        usable = false;
+        break;
+      }
+      if (pathType == PATH_NVL || pathType == PATH_NVB) usable = false;
+      if (pathType == PATH_PIX) group[peer] = nGroups;
+    }
+    nGroups++;
+  }
+
+  if (usable && nGroups >= 2) {
+    for (int r = 0; r < nRanks; r++) groupSize[group[r]]++;
+    groupWidth = groupSize[0];
+    for (int g = 1; g < nGroups; g++) {
+      if (groupSize[g] != groupWidth) usable = false;
+    }
+  } else {
+    usable = false;
+  }
+
+  if (!usable) goto exit;
+
+  NCCLCHECKGOTO(ncclCalloc(switchOf, nRanks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(localOf, nRanks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(members, nRanks), ret, fail);
+
+  for (int r = 0; r < nRanks; r++) {
+    int sw = group[r];
+    int local = nextLocal[sw]++;
+    (*members)[sw * groupWidth + local] = r;
+    (*switchOf)[r] = sw;
+    (*localOf)[r] = local;
+  }
+  *nSwitches = nGroups;
+  *gpusPerSwitch = groupWidth;
+  *diagOrder = true;
+
+exit:
+  free(group);
+  free(groupSize);
+  free(nextLocal);
+  return ret;
+
+fail:
+  free(*switchOf);
+  free(*localOf);
+  free(*members);
+  *switchOf = NULL;
+  *localOf = NULL;
+  *members = NULL;
+  *diagOrder = false;
+  goto exit;
+}
+
+
 // MNNVL: Check whether peers are in the same fabric cluster and clique
 ncclResult_t ncclTopoCheckMNNVL(struct ncclComm* comm, struct ncclPeerInfo* info1, struct ncclPeerInfo* info2,
                                 int* ret) {

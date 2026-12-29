@@ -178,16 +178,16 @@ void ncclAddWorkBatchToPlan(struct ncclComm* comm, struct ncclKernelPlan* plan, 
     // batch further down.
     if (workType == ncclDevWorkTypeP2p) {
       if (ncclParamP2pEpochEnable()) newBatch |= chan->wipBatch.p2pEpoch != p2pEpoch;
-      // We only allow NCCL_MAX_DEV_WORK_P2P_PER_BATCH ops per batch.
-      newBatch |= chan->wipBatch.nP2ps == NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+      // We only allow  comm->p2pWorksPerBatch ops per batch.
+      int worksPerBatch = comm->p2pWorksPerBatch > 0 ? comm->p2pWorksPerBatch : NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+      newBatch |= chan->wipBatch.nP2ps == worksPerBatch;
       for (int i = 0; i < chan->wipBatch.nP2ps; i++) {
         // Do not allow the same round twice in the same batch, it would use the same connection.
         newBatch |= p2pRound == chan->wipBatch.p2pRounds[i];
         // Make sure we only aggregate p2p operations within the same p2p group (one group is
         // NCCL_MAX_DEV_WORK_P2P_PER_BATCH ops).
         // This enforces uniform batching accross ranks in the communicator and prevents hangs.
-        newBatch |= (p2pRound / NCCL_MAX_DEV_WORK_P2P_PER_BATCH) !=
-                    (chan->wipBatch.p2pRounds[i] / NCCL_MAX_DEV_WORK_P2P_PER_BATCH);
+        newBatch |= (p2pRound / worksPerBatch) != (chan->wipBatch.p2pRounds[i] / worksPerBatch);
       }
     }
     if (workType == ncclDevWorkTypeBcast) {

@@ -727,6 +727,10 @@ ncclResult_t ncclCeAlltoAll(struct ncclComm* comm, struct ncclCeCollArgs* args, 
   void* peerRecvBuff;
   size_t offset;
   struct ncclCeBatchOpsParams batchOpsParams = {};
+  const bool diagOrder = comm->pcieSwitch.diagOrder;
+  const int nSwitches = comm->pcieSwitch.nSwitches;
+  const int gpusPerSwitch = comm->pcieSwitch.gpusPerSwitch;
+
   NCCLCHECKGOTO(ncclCeInitBatchOpsParams(&batchOpsParams, lsaSize), ret, fail);
 
   // Ensure all ranks are ready before starting transfers
@@ -734,7 +738,18 @@ ncclResult_t ncclCeAlltoAll(struct ncclComm* comm, struct ncclCeCollArgs* args, 
 
   // Copy data to other ranks: send data chunk for each destination rank
   for (int r = 0; r < lsaSize; r++) {
-    int dstRank = (myLsaRank + r) % lsaSize;
+    int dstRank;
+    if (diagOrder) {
+      int mySw = comm->pcieSwitch.switchOf[comm->rank];
+      int myLocal = comm->pcieSwitch.localOf[comm->rank];
+      int k = r % nSwitches;
+      int j = r / nSwitches;
+      int dstSw = (mySw + myLocal + k) % nSwitches;
+      int dstLocal = (myLocal + j) % gpusPerSwitch;
+      dstRank = comm->pcieSwitch.members[dstSw * gpusPerSwitch + dstLocal];
+    } else {
+      dstRank = (myLsaRank + r) % lsaSize;
+    }
     uint8_t* srcPtr = mySendBuff + dstRank * chunkBytes;
     uint8_t* dstPtr = myRecvBuff + myLsaRank * chunkBytes;
 

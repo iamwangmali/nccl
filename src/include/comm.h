@@ -686,6 +686,7 @@ struct ncclComm {
   int p2pnChannels;
   int p2pnChannelsPerPeer;
   int p2pSchedGroupSize;
+  int p2pWorksPerBatch; // 0 = stock (NCCL_MAX_DEV_WORK_P2P_PER_BATCH); set by the P2P spread schedule
   int p2pMaxPeers;
   // A2A NET peer envelope derived from the P2P channel schedule.
   int p2pA2aMinPeers;
@@ -783,6 +784,15 @@ struct ncclComm {
     int sendRank;
     int recvRank;
   }* p2pSchedule;
+  // PCIe switch groups from GPU path types. Diagonal Order:diagOrder is false when the topology is not a switch mesh.
+  struct PcieSwitchGroups {
+    bool diagOrder;
+    int nSwitches;
+    int gpusPerSwitch;
+    int* switchOf;  // rank -> switch index
+    int* localOf;   // rank -> index within that switch
+    int* members;   // switch * gpusPerSwitch + local -> rank
+  } pcieSwitch;
 
   struct ncclKernelPlanner planner;
   struct ncclRawTaskQueue rawTaskQueue;

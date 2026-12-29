@@ -1097,10 +1097,83 @@ static ncclResult_t initNvlDomainInfo(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+// Peer for one P2P round. send selects the destination; otherwise the source.
+// The recv peer is the rank whose send in this round targets us.
+// Square groups use Z4xZ4 spread: slot (mySw + round/S). Other groups keep diagonal slot (myLocal + round/S).
+static int ncclP2pDiagRank(int mySw, int myLocal, int nSwitches, int gpusPerSwitch, int round, int* members, bool send) {
+  int k = round % nSwitches;
+  int j = round / nSwitches;
+  int sw, local;
+  if (nSwitches == gpusPerSwitch) {
+    if (send) {
+      sw = (mySw + myLocal + k) % nSwitches;
+      local = (mySw + j) % gpusPerSwitch;
+    } else {
+      // Spread inverse: source switch is (myLocal - j), source slot is (mySw - source switch - round).
+      sw = myLocal - j;
+      sw %= nSwitches;
+      if (sw < 0) sw += nSwitches;
+      local = mySw - sw - round;
+      local %= nSwitches;
+      if (local < 0) local += nSwitches;
+    }
+  } else if (send) {
+    sw = (mySw + myLocal + k) % nSwitches;
+    local = (myLocal + j) % gpusPerSwitch;
+  } else {
+    local = (myLocal - j + gpusPerSwitch) % gpusPerSwitch;
+    // local can exceed nSwitches, so one addition of nSwitches may still leave a negative index.
+    sw = mySw - local - k;
+    sw %= nSwitches;
+    if (sw < 0) sw += nSwitches;
+  }
+  return members[sw * gpusPerSwitch + local];
+}
+
+// Fill p2pSchedule from the switch groups cached on the communicator.
+static ncclResult_t ncclP2pScheduleSwitchDiag(struct ncclComm* comm, bool* applied) {
+  int mySw = 0, myLocal = 0;
+
+  *applied = false;
+  if (!comm->pcieSwitch.diagOrder) return ncclSuccess;
+
+  mySw = comm->pcieSwitch.switchOf[comm->rank];
+  myLocal = comm->pcieSwitch.localOf[comm->rank];
+  for (int round = 0; round < comm->nRanks; round++) {
+    comm->p2pSchedule[round].sendRank = ncclP2pDiagRank(mySw, myLocal, comm->pcieSwitch.nSwitches, comm->pcieSwitch.gpusPerSwitch, round, comm->pcieSwitch.members, true);
+    comm->p2pSchedule[round].recvRank = ncclP2pDiagRank(mySw, myLocal, comm->pcieSwitch.nSwitches, comm->pcieSwitch.gpusPerSwitch, round, comm->pcieSwitch.members, false);
+  }
+
+  for (int peer = 0; peer < comm->nRanks; peer++) {
+    int sendRound = 0, recvRound = 0;
+    while (sendRound < comm->nRanks && comm->p2pSchedule[sendRound].sendRank != peer) sendRound++;
+    while (recvRound < comm->nRanks && comm->p2pSchedule[recvRound].recvRank != peer) recvRound++;
+    if (sendRound == comm->nRanks || recvRound == comm->nRanks) {
+      WARN("P2p diagonal schedule is missing peer %d", peer);
+      return ncclInternalError;
+    }
+  }
+
+  comm->p2pSchedGroupSize = comm->pcieSwitch.gpusPerSwitch;
+  *applied = true;
+  INFO(NCCL_GRAPH, "%s: switch schedule, %d switches, %d gpus per switch", __func__, comm->pcieSwitch.nSwitches, comm->pcieSwitch.gpusPerSwitch);
+  return ncclSuccess;
+}
+
 NCCL_PARAM(GroupSize, "P2P_SCHEDULE_GROUP_SIZE", NCCL_MAX_DEV_WORK_P2P_PER_BATCH);
+NCCL_PARAM(P2pWorksPerBatch, "P2P_WORKS_PER_BATCH", 0);
 
 static ncclResult_t ncclP2pSchedule(struct ncclComm* comm) {
   ncclResult_t ret = ncclSuccess;
+  if (comm->nNodes == 1) {
+    bool applied = false;
+    NCCLCHECK(ncclP2pScheduleSwitchDiag(comm, &applied));
+    if (applied){
+      comm->p2pWorksPerBatch = ncclParamP2pWorksPerBatch();
+      return ret;
+    }
+  }
+
   struct ncclNodeRanks* nodeRanks = comm->nodeRanks;
   // For MNNVL systems, we need to split the nodes into different groups to guarantee the proper PXN
   // aggregation factor.
@@ -1858,6 +1931,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
 
   timers[TIMER_INIT_CONNECT] = clockNano();
   // Build p2p schedule
+  // Switch groups are computed once here and reused by CE/p2pschedule for alltoall.
+  NCCLCHECKGOTO(ncclTopoBuildSwitchGroups(comm, &comm->pcieSwitch.diagOrder, &comm->pcieSwitch.nSwitches, &comm->pcieSwitch.gpusPerSwitch, &comm->pcieSwitch.switchOf, &comm->pcieSwitch.localOf, &comm->pcieSwitch.members), ret, fail);
   comm->p2pSchedule = ncclMemoryStackAlloc<ncclComm::P2pSchedulePair>(&comm->memPermanent, comm->nRanks);
   comm->planner.peers = ncclMemoryStackAlloc<ncclKernelPlanner::Peer>(&comm->memPermanent, comm->nRanks);
   NCCLCHECK(ncclP2pSchedule(comm));
