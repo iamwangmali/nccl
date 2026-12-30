@@ -481,7 +481,7 @@ static ncclResult_t ncclTopoGpuPathType(struct ncclComm* comm, int rank1, int ra
 // Same PCIe switch only when path->type is PATH_PIX. PATH_NVL and PATH_NVB disable this grouping
 // so NVLink systems keep the original schedule.
 // Switches and the GPUs on each switch are ordered by rank, so every rank builds the same groups.
-ncclResult_t ncclTopoBuildSwitchGroups(struct ncclComm* comm, bool* diagOrder, int* nSwitches, int* gpusPerSwitch, int** switchOf, int** localOf, int** members) {
+ncclResult_t ncclTopoBuildSwitchGroups(struct ncclComm* comm) {
   ncclResult_t ret = ncclSuccess;
   int nRanks = 0;
   int nGroups = 0;
@@ -492,21 +492,23 @@ ncclResult_t ncclTopoBuildSwitchGroups(struct ncclComm* comm, bool* diagOrder, i
   int* nextLocal = NULL;
   bool usable = true;
 
-  *diagOrder = false;
-  *nSwitches = 0;
-  *gpusPerSwitch = 0;
-  *switchOf = NULL;
-  *localOf = NULL;
-  *members = NULL;
+  if (comm == NULL) return ncclInvalidUsage;
+  comm->pcieSwitch.diagOrder = false;
+  comm->pcieSwitch.nSwitches = 0;
+  comm->pcieSwitch.gpusPerSwitch = 0;
+  comm->pcieSwitch.switchOf = NULL;
+  comm->pcieSwitch.localOf = NULL;
+  comm->pcieSwitch.members = NULL;
 
-  if (comm == NULL || comm->topo == NULL || comm->nRanks < 2)
+  if (comm->topo == NULL || comm->nRanks < 2)
     return ncclSuccess;
 
   nRanks = comm->nRanks;
 
-  NCCLCHECKGOTO(ncclCalloc(&group, nRanks), ret, fail);
-  NCCLCHECKGOTO(ncclCalloc(&groupSize, nRanks), ret, fail);
-  NCCLCHECKGOTO(ncclCalloc(&nextLocal, nRanks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&comm->pcieSwitch.switchOf, nRanks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&comm->pcieSwitch.localOf, nRanks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&comm->pcieSwitch.members, nRanks), ret, fail);
+
   for (int r = 0; r < nRanks; r++) group[r] = -1;
 
   for (int r = 0; r < nRanks && usable; r++) {
@@ -543,13 +545,13 @@ ncclResult_t ncclTopoBuildSwitchGroups(struct ncclComm* comm, bool* diagOrder, i
   for (int r = 0; r < nRanks; r++) {
     int sw = group[r];
     int local = nextLocal[sw]++;
-    (*members)[sw * groupWidth + local] = r;
-    (*switchOf)[r] = sw;
-    (*localOf)[r] = local;
+    comm->pcieSwitch.members[sw * groupWidth + local] = r;
+    comm->pcieSwitch.switchOf[r] = sw;
+    comm->pcieSwitch.localOf[r] = local;
   }
-  *nSwitches = nGroups;
-  *gpusPerSwitch = groupWidth;
-  *diagOrder = true;
+  comm->pcieSwitch.nSwitches = nGroups;
+  comm->pcieSwitch.gpusPerSwitch = groupWidth;
+  comm->pcieSwitch.diagOrder = true;
 
 exit:
   free(group);
@@ -558,13 +560,13 @@ exit:
   return ret;
 
 fail:
-  free(*switchOf);
-  free(*localOf);
-  free(*members);
-  *switchOf = NULL;
-  *localOf = NULL;
-  *members = NULL;
-  *diagOrder = false;
+  free(comm->pcieSwitch.switchOf);
+  free(comm->pcieSwitch.localOf);
+  free(comm->pcieSwitch.members);
+  comm->pcieSwitch.switchOf = NULL;
+  comm->pcieSwitch.localOf = NULL;
+  comm->pcieSwitch.members = NULL;
+  comm->pcieSwitch.diagOrder = false;
   goto exit;
 }
 
