@@ -1932,7 +1932,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   timers[TIMER_INIT_CONNECT] = clockNano();
   // Build p2p schedule
   // Switch groups are computed once here and reused by CE/p2pschedule for alltoall.
-  NCCLCHECKGOTO(ncclTopoBuildSwitchGroups(comm, &comm->pcieSwitch.diagOrder, &comm->pcieSwitch.nSwitches, &comm->pcieSwitch.gpusPerSwitch, &comm->pcieSwitch.switchOf, &comm->pcieSwitch.localOf, &comm->pcieSwitch.members), ret, fail);
+  NCCLCHECKGOTO(ncclTopoBuildSwitchGroups(comm), ret, fail);
   comm->p2pSchedule = ncclMemoryStackAlloc<ncclComm::P2pSchedulePair>(&comm->memPermanent, comm->nRanks);
   comm->planner.peers = ncclMemoryStackAlloc<ncclKernelPlanner::Peer>(&comm->memPermanent, comm->nRanks);
   NCCLCHECK(ncclP2pSchedule(comm));
