@@ -42,7 +42,8 @@ ncclResult_t ncclTopoGetNetDev(struct ncclComm* comm, int rank, struct ncclTopoG
 ncclResult_t ncclTopoCheckP2p(struct ncclComm* comm, struct ncclTopoSystem* system, int rank1, int rank2, int* p2p,
                               int* read, int* intermediateRank, int* cudaP2p, int* isCrossClique = nullptr);
 // Group ranks by PCIe switch. diagOrder stays false if any GPU pair uses NVLink, or if the switch groups are incomplete.
-ncclResult_t ncclTopoBuildSwitchGroups(struct ncclComm* comm);
+ncclResult_t ncclTopoBuildSwitchGroups(struct ncclComm* comm, bool* diagOrder,
+                              int* nSwitches, int* gpusPerSwitch, int** switchOf, int** localOf, int** members);
 ncclResult_t ncclTopoCheckMNNVL(struct ncclComm* comm, struct ncclPeerInfo* info1, struct ncclPeerInfo* info2,
                                 int* ret);
 enum ncclTopoGdrMode {
